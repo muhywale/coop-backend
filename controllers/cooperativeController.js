@@ -21,18 +21,21 @@ export const getMyCooperative = async (req, res) => {
 
 export const updateMyCooperative = async (req, res) => {
   try {
+    const coopId = req.user.cooperativeId;
     const name = String(req.body.name || "").trim();
     if (!name || name.length > 120)
       return res.status(400).json({ error: "Enter the cooperative's name" });
 
+    // A logo uploaded through Settings lives at this cooperative's own address, and is kept as it is
     const logo = String(req.body.logo_url || "").trim();
-    if (logo && !/^https?:\/\//i.test(logo)) {
-      return res
-        .status(400)
-        .json({
-          error: "The logo address must start with http:// or https://",
-        });
+    const ownPath = `/api/cooperative-logo/${coopId}`;
+    const keepsUpload = logo === ownPath || logo.startsWith(`${ownPath}?`);
+    if (logo && !keepsUpload && !/^https?:\/\//i.test(logo)) {
+      return res.status(400).json({
+        error: "The logo address must start with http:// or https://",
+      });
     }
+
     const colour = /^#[0-9a-fA-F]{6}$/.test(req.body.primary_color || "")
       ? req.body.primary_color
       : "#2f7ed8";
@@ -59,17 +62,21 @@ export const updateMyCooperative = async (req, res) => {
        SET name = $1, logo_url = $2, primary_color = $3, contact_phone = $4, contact_whatsapp = $5,
            payment_note = $6, repayment_rounding = $7
        WHERE id = $8 RETURNING ${FIELDS}`,
-      [
-        name,
-        logo || null,
-        colour,
-        phone,
-        whatsapp,
-        note,
-        rounding,
-        req.user.cooperativeId,
-      ],
+      [name, logo || null, colour, phone, whatsapp, note, rounding, coopId],
     );
+
+    // Switching to a web address (or clearing the logo) removes the uploaded picture
+    if (!keepsUpload) {
+      try {
+        await pool.query(
+          "DELETE FROM cooperative_logos WHERE cooperative_id = $1",
+          [coopId],
+        );
+      } catch (err) {
+        if (err.code !== "42P01") throw err;
+      }
+    }
+
     res.json(result.rows[0]);
   } catch (err) {
     console.error("updateMyCooperative failed:", err);

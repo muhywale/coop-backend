@@ -107,6 +107,8 @@ const WORDING = [
     "Changed the months a compulsory payment applies",
   ],
   [/^PUT \/api\/member-profiles\/:id$/, "Edited a member's details"],
+  [/^POST \/api\/cooperative-logo$/, "Changed the cooperative logo"],
+  [/^DELETE \/api\/cooperative-logo$/, "Removed the cooperative logo"],
 ];
 
 // "/api/loans/12" -> "/api/loans/:id"
