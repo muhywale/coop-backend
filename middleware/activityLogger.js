@@ -109,6 +109,11 @@ const WORDING = [
   [/^PUT \/api\/member-profiles\/:id$/, "Edited a member's details"],
   [/^POST \/api\/cooperative-logo$/, "Changed the cooperative logo"],
   [/^DELETE \/api\/cooperative-logo$/, "Removed the cooperative logo"],
+  [/^POST \/api\/passbook\/mark$/, "Marked passbooks as updated"],
+  [
+    /^POST \/api\/passbook\/baseline$/,
+    "Set the starting point for passbook updates",
+  ],
 ];
 
 // "/api/loans/12" -> "/api/loans/:id"
