@@ -5,7 +5,7 @@ import {
   generateTempPassword,
 } from "./passwordController.js";
 
-const ROLES = ["member", "admin"];
+const ROLES = ["member", "admin", "management"];
 const USERNAME_RE = /^[A-Za-z0-9._-]{3,30}$/;
 
 // Returns the target user, or sends the error response and returns null
@@ -126,7 +126,9 @@ export const updateUserRole = async (req, res) => {
     const coopId = req.user.cooperativeId;
     const { role } = req.body;
     if (!ROLES.includes(role))
-      return res.status(400).json({ error: "Role must be member or admin" });
+      return res
+        .status(400)
+        .json({ error: "Role must be member, admin or management" });
     if (isSelf(req))
       return res.status(400).json({ error: "You can't change your own role" });
 

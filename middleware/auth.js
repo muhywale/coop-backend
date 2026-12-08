@@ -1,6 +1,29 @@
 import jwt from "jsonwebtoken";
 import pool from "../config/db.js";
 
+// Management is a view-only role: it can read, but never change anything
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+// The only change a view-only user may still make: their own password
+const MANAGEMENT_MAY_POST = [
+  "/api/password/change",
+  "/api/auth/change-password",
+];
+// Admin areas that management cannot open at all, even to read
+const MANAGEMENT_BLOCKED = [
+  "/api/users",
+  "/api/backup",
+  "/api/activity",
+  "/api/password",
+  "/api/super-admin",
+  "/api/requests",
+];
+
+const pathOf = (req) =>
+  String(req.originalUrl || "")
+    .split("?")[0]
+    .replace(/\/+$/, "")
+    .toLowerCase();
+
 export const verifyToken = (req, res, next) => {
   const token = req.cookies?.token;
   if (!token) return res.status(401).json({ error: "No token provided" });
@@ -38,6 +61,20 @@ export const verifyToken = (req, res, next) => {
         cooperativeId: user.cooperative_id,
         memberId: user.member_id,
       };
+
+      // View-only: reading is fine, changing anything is refused, whichever route is called
+      if (user.role === "management" && !READ_METHODS.has(req.method)) {
+        const allowed =
+          req.method === "POST" && MANAGEMENT_MAY_POST.includes(pathOf(req));
+        if (!allowed) {
+          return res
+            .status(403)
+            .json({
+              error: "View-only access: your role can't make changes.",
+              code: "read_only",
+            });
+        }
+      }
       next();
     } catch (e) {
       console.error("verifyToken failed:", e);
@@ -47,10 +84,19 @@ export const verifyToken = (req, res, next) => {
 };
 
 export const requireAdmin = (req, res, next) => {
-  if (req.user.role !== "admin" && req.user.role !== "super_admin") {
-    return res.status(403).json({ error: "Admin access required" });
+  const role = req.user.role;
+  if (role === "admin" || role === "super_admin") return next();
+
+  if (role === "management") {
+    const path = pathOf(req);
+    if (
+      MANAGEMENT_BLOCKED.some((p) => path === p || path.startsWith(`${p}/`))
+    ) {
+      return res.status(403).json({ error: "Your role can't open this area" });
+    }
+    return next(); // changes were already refused in verifyToken
   }
-  next();
+  return res.status(403).json({ error: "Admin access required" });
 };
 
 export const requireSuperAdmin = (req, res, next) => {
