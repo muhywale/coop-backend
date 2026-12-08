@@ -37,6 +37,7 @@ import memberProfileRoutes from "./routes/memberProfiles.js";
 import cooperativeLogoRoutes from "./routes/cooperativeLogo.js";
 import passbookRoutes from "./routes/passbook.js";
 import memberStatusRoutes from "./routes/memberStatus.js";
+import paymentLayoutRoutes from "./routes/paymentLayouts.js";
 
 dotenv.config();
 
@@ -110,7 +111,7 @@ app.use("/api/loan-form-fees", loanFormFeeRoutes);
 app.use("/api/member-profiles", memberProfileRoutes);
 app.use("/api/cooperative-logo", cooperativeLogoRoutes);
 app.use("/api/passbook", passbookRoutes);
-app.use("/api/member-status", memberStatusRoutes);
+app.use("/api/payment-layouts", paymentLayoutRoutes);
 
 app.use((req, res) => {
   res

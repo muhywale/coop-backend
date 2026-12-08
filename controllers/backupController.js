@@ -21,6 +21,7 @@ const COOP_TABLES = [
   { name: "member_requests" },
   { name: "notices" },
   { name: "activity_log" },
+  { name: "payment_layouts" },
 ];
 
 // Postgres builds the JSON itself, so dates stay "2026-10-14" and amounts stay exact
@@ -38,11 +39,9 @@ export const exportBackup = async (req, res) => {
   try {
     const wantsAll = req.query.scope === "all";
     if (wantsAll && req.user.role !== "super_admin") {
-      return res
-        .status(403)
-        .json({
-          error: "Only the platform admin can export every cooperative",
-        });
+      return res.status(403).json({
+        error: "Only the platform admin can export every cooperative",
+      });
     }
     const coopId = wantsAll ? null : req.user.cooperativeId;
 

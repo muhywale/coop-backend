@@ -39,6 +39,7 @@ const TABLES = [
   { name: "loan_installment_overrides" },
   { name: "member_requests" },
   { name: "notices" },
+  { name: "payment_layouts" }
   { name: "activity_log" },
 ];
 

@@ -114,6 +114,12 @@ const WORDING = [
     /^POST \/api\/passbook\/baseline$/,
     "Set the starting point for passbook updates",
   ],
+  [/^POST \/api\/payment-layouts$/, "Saved a payment sheet layout"],
+  [/^DELETE \/api\/payment-layouts\/:id$/, "Deleted a payment sheet layout"],
+  [
+    /^PUT \/api\/payment-layouts\/[^/]+\/default$/,
+    "Changed the default payment sheet layout",
+  ],
 ];
 
 // "/api/loans/12" -> "/api/loans/:id"
