@@ -111,6 +111,7 @@ app.use("/api/loan-form-fees", loanFormFeeRoutes);
 app.use("/api/member-profiles", memberProfileRoutes);
 app.use("/api/cooperative-logo", cooperativeLogoRoutes);
 app.use("/api/passbook", passbookRoutes);
+app.use("/api/member-status", memberStatusRoutes);
 app.use("/api/payment-layouts", paymentLayoutRoutes);
 
 app.use((req, res) => {
