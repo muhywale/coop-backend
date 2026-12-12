@@ -38,6 +38,7 @@ import cooperativeLogoRoutes from "./routes/cooperativeLogo.js";
 import passbookRoutes from "./routes/passbook.js";
 import memberStatusRoutes from "./routes/memberStatus.js";
 import paymentLayoutRoutes from "./routes/paymentLayouts.js";
+import compareRoutes from "./routes/compare.js";
 
 dotenv.config();
 
@@ -113,6 +114,7 @@ app.use("/api/cooperative-logo", cooperativeLogoRoutes);
 app.use("/api/passbook", passbookRoutes);
 app.use("/api/member-status", memberStatusRoutes);
 app.use("/api/payment-layouts", paymentLayoutRoutes);
+app.use("/api/compare", compareRoutes);
 
 app.use((req, res) => {
   res
