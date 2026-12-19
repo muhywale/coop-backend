@@ -4,6 +4,10 @@ import {
   validateNewPassword,
   generateTempPassword,
 } from "./passwordController.js";
+import {
+  issueLoginLink,
+  unusablePasswordHash,
+} from "./activationController.js";
 
 const ROLES = ["member", "admin", "management"];
 const USERNAME_RE = /^[A-Za-z0-9._-]{3,30}$/;
@@ -71,17 +75,18 @@ export const createUser = async (req, res) => {
       });
     }
     if (!ROLES.includes(role))
-      return res.status(400).json({ error: "Role must be member or admin" });
+      return res
+        .status(400)
+        .json({ error: "Role must be member, admin or management" });
 
-    // Blank means "generate one for me"
+    // A typed password is the older way. Left blank, the member gets a login link and nobody sees a password.
     if (supplied) {
       const problem = validateNewPassword(supplied, username);
       if (problem) return res.status(400).json({ error: problem });
     }
-    const tempPassword = supplied || generateTempPassword();
 
     const member = await pool.query(
-      "SELECT id FROM members WHERE id = $1 AND cooperative_id = $2",
+      "SELECT id, full_name, phone FROM members WHERE id = $1 AND cooperative_id = $2",
       [memberId, coopId],
     );
     if (member.rows.length === 0)
@@ -93,7 +98,8 @@ export const createUser = async (req, res) => {
     );
     if (existing.rows.length > 0) {
       return res.status(409).json({
-        error: "This member already has a login. Reset the password instead.",
+        error:
+          "This member already has a login. Send them a new login link instead.",
       });
     }
 
@@ -104,13 +110,34 @@ export const createUser = async (req, res) => {
     if (taken.rows.length > 0)
       return res.status(409).json({ error: "That username is already taken" });
 
-    const hash = await bcrypt.hash(tempPassword, 10);
+    const hash = supplied
+      ? await bcrypt.hash(supplied, 10)
+      : await unusablePasswordHash();
     const result = await pool.query(
       `INSERT INTO users (member_id, username, password_hash, role, cooperative_id, must_change_password)
        VALUES ($1, $2, $3, $4, $5, true) RETURNING id, username, role`,
       [memberId, username, hash, role, coopId],
     );
-    res.status(201).json({ ...result.rows[0], temp_password: tempPassword });
+    const created = result.rows[0];
+
+    if (supplied)
+      return res.status(201).json({ ...created, temp_password: supplied });
+
+    const link = await issueLoginLink(pool, {
+      userId: created.id,
+      coopId,
+      createdBy: req.user.userId,
+    });
+    res.status(201).json({
+      ...created,
+      activation: {
+        ...link,
+        username: created.username,
+        member_name: member.rows[0].full_name,
+        phone: member.rows[0].phone || "",
+        kind: "new",
+      },
+    });
   } catch (err) {
     console.error("createUser failed:", err);
     if (err.code === "23505")
@@ -120,7 +147,6 @@ export const createUser = async (req, res) => {
     res.status(500).json({ error: "Server error" });
   }
 };
-
 export const updateUserRole = async (req, res) => {
   try {
     const coopId = req.user.cooperativeId;
@@ -160,6 +186,7 @@ export const updateUserRole = async (req, res) => {
 
 export const resetUserPassword = async (req, res) => {
   try {
+    const coopId = req.user.cooperativeId;
     const supplied = String(req.body.temp_password || "").trim();
     if (isSelf(req))
       return res
@@ -173,28 +200,51 @@ export const resetUserPassword = async (req, res) => {
       const problem = validateNewPassword(supplied, target.username);
       if (problem) return res.status(400).json({ error: problem });
     }
-    const tempPassword = supplied || generateTempPassword();
 
-    const hash = await bcrypt.hash(tempPassword, 10);
-    // password_changed_at also signs them out of every device
+    // Either way the old password stops working at once, and every open session ends
+    const hash = supplied
+      ? await bcrypt.hash(supplied, 10)
+      : await unusablePasswordHash();
+    const now = new Date();
     await pool.query(
       `UPDATE users SET password_hash = $1, must_change_password = true, password_changed_at = $2
        WHERE id = $3 AND cooperative_id = $4`,
-      [hash, new Date(), target.id, req.user.cooperativeId],
+      [hash, now, target.id, coopId],
     );
-
     await pool.query(
       `UPDATE password_reset_requests SET status = 'done', resolved_at = $1, resolved_by = $2
        WHERE user_id = $3 AND status = 'pending'`,
-      [new Date(), req.user.userId, target.id],
+      [now, req.user.userId, target.id],
     );
-
     console.log(
       `[password] user ${req.user.userId} reset the password for user ${target.id}`,
     );
+
+    if (supplied) {
+      return res.json({
+        message: `Password reset for ${target.username}. They must change it at next login.`,
+        temp_password: supplied,
+      });
+    }
+
+    const link = await issueLoginLink(pool, {
+      userId: target.id,
+      coopId,
+      createdBy: req.user.userId,
+    });
+    const who = await pool.query(
+      "SELECT m.full_name, m.phone FROM users u LEFT JOIN members m ON m.id = u.member_id WHERE u.id = $1",
+      [target.id],
+    );
     res.json({
-      message: `Password reset for ${target.username}. They are signed out everywhere and must change it at next login.`,
-      temp_password: tempPassword,
+      message: `Login link ready for ${target.username}. Their old password no longer works.`,
+      activation: {
+        ...link,
+        username: target.username,
+        member_name: who.rows[0]?.full_name || target.username,
+        phone: who.rows[0]?.phone || "",
+        kind: "reset",
+      },
     });
   } catch (err) {
     console.error("resetUserPassword failed:", err);

@@ -39,6 +39,7 @@ import passbookRoutes from "./routes/passbook.js";
 import memberStatusRoutes from "./routes/memberStatus.js";
 import paymentLayoutRoutes from "./routes/paymentLayouts.js";
 import compareRoutes from "./routes/compare.js";
+import activationRoutes from "./routes/activation.js";
 
 dotenv.config();
 
@@ -115,7 +116,7 @@ app.use("/api/passbook", passbookRoutes);
 app.use("/api/member-status", memberStatusRoutes);
 app.use("/api/payment-layouts", paymentLayoutRoutes);
 app.use("/api/compare", compareRoutes);
-
+app.use("/api/activation", activationRoutes);
 app.use((req, res) => {
   res
     .status(404)
