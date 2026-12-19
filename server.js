@@ -117,6 +117,7 @@ app.use("/api/member-status", memberStatusRoutes);
 app.use("/api/payment-layouts", paymentLayoutRoutes);
 app.use("/api/compare", compareRoutes);
 app.use("/api/activation", activationRoutes);
+
 app.use((req, res) => {
   res
     .status(404)
