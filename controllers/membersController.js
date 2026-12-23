@@ -272,25 +272,28 @@ export const getMemberAccountsLedger = async (req, res) => {
       [id, coopId, truncUnit, year],
     );
 
+    // Balance brought forward into the year, for every account that has one
     const bfResult = await pool.query(
-      `SELECT p.id AS product_id,
+      `SELECT p.id AS product_id, p.name AS product_name,
               COALESCE(SUM(CASE WHEN c.type = 'withdrawal' THEN -c.amount ELSE c.amount END), 0) AS bf
        FROM contributions c
        JOIN products p ON c.product_id = p.id
        WHERE c.member_id = $1 AND c.cooperative_id = $2 AND p.category = 'savings'
          AND c.contribution_date < ($3 || '-01-01')::date
-       GROUP BY p.id`,
+       GROUP BY p.id, p.name`,
       [id, coopId, year],
     );
     const bfMap = {};
+    const names = {};
     bfResult.rows.forEach((r) => {
       bfMap[r.product_id] = parseFloat(r.bf);
+      names[r.product_id] = r.product_name;
     });
 
     const loanDrResult = await pool.query(
       `SELECT p.id AS product_id, p.name AS product_name,
               date_trunc($3, l.date_issued) AS period,
-              COALESCE(SUM(l.principal + l.interest_amount), 0) AS dr, 0 AS cr
+              COALESCE(SUM(l.principal + COALESCE(l.interest_amount, 0)), 0) AS dr, 0 AS cr
        FROM loans l
        JOIN products p ON l.product_id = p.id
        WHERE l.member_id = $1 AND l.cooperative_id = $2 AND p.category = 'loan'
@@ -310,9 +313,11 @@ export const getMemberAccountsLedger = async (req, res) => {
        GROUP BY p.id, p.name, period`,
       [id, coopId, truncUnit, year],
     );
+
+    // Loan balance brought forward: principal plus one-off interest, less repayments, as on the Loans page
     const loanBfResult = await pool.query(
-      `SELECT p.id AS product_id,
-              COALESCE(SUM(l.principal), 0) - COALESCE((
+      `SELECT p.id AS product_id, p.name AS product_name,
+              COALESCE(SUM(l.principal + COALESCE(l.interest_amount, 0)), 0) - COALESCE((
                 SELECT SUM(r.amount) FROM loan_repayments r
                 JOIN loans l2 ON r.loan_id = l2.id
                 WHERE l2.member_id = $1 AND l2.product_id = p.id AND l2.cooperative_id = $2
@@ -322,12 +327,13 @@ export const getMemberAccountsLedger = async (req, res) => {
        JOIN products p ON l.product_id = p.id
        WHERE l.member_id = $1 AND l.cooperative_id = $2 AND p.category = 'loan'
          AND l.date_issued < ($3 || '-01-01')::date
-       GROUP BY p.id`,
+       GROUP BY p.id, p.name`,
       [id, coopId, year],
     );
     const loanBfMap = {};
     loanBfResult.rows.forEach((r) => {
       loanBfMap[r.product_id] = parseFloat(r.bf);
+      names[r.product_id] = r.product_name;
     });
 
     const buildBlocks = (rows, bfLookup, normalBalance = "credit") => {
@@ -335,6 +341,7 @@ export const getMemberAccountsLedger = async (req, res) => {
       rows.forEach((r) => {
         if (!byProduct[r.product_id]) {
           byProduct[r.product_id] = {
+            product_id: r.product_id,
             product_name: r.product_name,
             bf: bfLookup[r.product_id] || 0,
             periods: {},
@@ -352,7 +359,7 @@ export const getMemberAccountsLedger = async (req, res) => {
         byProduct[r.product_id].periods[key].cr += parseFloat(r.cr);
       });
 
-      return Object.values(byProduct).map((block) => {
+      const blocks = Object.values(byProduct).map((block) => {
         let running = block.bf;
         const periods = Object.values(block.periods)
           .sort((a, b) => new Date(a.period) - new Date(b.period))
@@ -362,8 +369,30 @@ export const getMemberAccountsLedger = async (req, res) => {
             running += normalBalance === "debit" ? p.dr - p.cr : p.cr - p.dr;
             return { period: p.period, dr: p.dr, cr: p.cr, balance: running };
           });
-        return { product_name: block.product_name, bf: block.bf, periods };
+        return {
+          product_id: block.product_id,
+          product_name: block.product_name,
+          bf: block.bf,
+          periods,
+        };
       });
+
+      // Accounts that carry a balance into the year but have no entries in it still belong on the ledger
+      const have = new Set(blocks.map((b) => b.product_id));
+      Object.keys(bfLookup).forEach((pid) => {
+        const productId = Number(pid);
+        if (have.has(productId) || Math.abs(bfLookup[pid]) < 0.005) return;
+        blocks.push({
+          product_id: productId,
+          product_name: names[pid],
+          bf: bfLookup[pid],
+          periods: [],
+        });
+      });
+
+      return blocks.sort((a, b) =>
+        a.product_name.localeCompare(b.product_name),
+      );
     };
 
     const savingsBlocks = buildBlocks(savingsResult.rows, bfMap, "credit");
