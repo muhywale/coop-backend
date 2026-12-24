@@ -299,7 +299,8 @@ const buildCore = async (coopId, periodType, anchorDate) => {
      FROM loans l
      JOIN products p ON p.id = l.product_id
      LEFT JOIN products ip ON ip.id = p.interest_product_id
-     WHERE l.cooperative_id = $1 AND p.interest_type = 'reducing_balance'
+        WHERE l.cooperative_id = $1 AND p.interest_type = 'reducing_balance'
+       AND COALESCE(l.interest_amount, 0) = 0
        AND l.date_issued < $2::date`,
     [coopId, periodStart],
   );
@@ -330,7 +331,8 @@ const buildCore = async (coopId, periodType, anchorDate) => {
      JOIN products p ON p.id = l.product_id
      LEFT JOIN products ip ON ip.id = p.interest_product_id
      WHERE l.cooperative_id = $1 AND p.interest_type = 'scheduled'
-       AND jsonb_array_length(COALESCE(p.interest_rules, '[]'::jsonb)) > 0
+            AND jsonb_array_length(COALESCE(p.interest_rules, '[]'::jsonb)) > 0
+       AND COALESCE(l.interest_amount, 0) = 0
        AND l.date_issued <= $3::date`,
     [coopId, periodStart, periodEnd],
   );
