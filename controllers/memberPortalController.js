@@ -35,7 +35,7 @@ export const getSummary = async (req, res) => {
         [memberId, coopId],
       ),
       pool.query(
-        "SELECT name, contact_phone, contact_whatsapp, payment_note FROM cooperatives WHERE id = $1",
+        "SELECT name, contact_phone, contact_whatsapp, payment_note, default_view FROM cooperatives WHERE id = $1",
         [coopId],
       ),
       pool.query(
@@ -76,6 +76,7 @@ export const getSummary = async (req, res) => {
         phone: coop.rows[0]?.contact_phone || "",
         whatsapp: coop.rows[0]?.contact_whatsapp || "",
         payment_note: coop.rows[0]?.payment_note || "",
+        default_view: coop.rows[0]?.default_view || "month",
       },
       savings: savingsList,
       savings_total: round2(savingsList.reduce((s, r) => s + r.balance, 0)),

@@ -1,7 +1,7 @@
 import pool from "../config/db.js";
 
 const FIELDS =
-  "id, name, logo_url, primary_color, contact_phone, contact_whatsapp, payment_note, repayment_rounding";
+  "id, name, logo_url, primary_color, contact_phone, contact_whatsapp, payment_note, repayment_rounding, default_view, interest_due_day";
 const ROUNDING_STEPS = [1, 10, 50, 100, 500, 1000];
 
 export const getMyCooperative = async (req, res) => {
@@ -31,9 +31,11 @@ export const updateMyCooperative = async (req, res) => {
     const ownPath = `/api/cooperative-logo/${coopId}`;
     const keepsUpload = logo === ownPath || logo.startsWith(`${ownPath}?`);
     if (logo && !keepsUpload && !/^https?:\/\//i.test(logo)) {
-      return res.status(400).json({
-        error: "The logo address must start with http:// or https://",
-      });
+      return res
+        .status(400)
+        .json({
+          error: "The logo address must start with http:// or https://",
+        });
     }
 
     const colour = /^#[0-9a-fA-F]{6}$/.test(req.body.primary_color || "")
@@ -57,12 +59,35 @@ export const updateMyCooperative = async (req, res) => {
       ? Number(req.body.repayment_rounding)
       : 1;
 
+    // Settings the page didn't send are left as they are
+    const defaultView = ["week", "month"].includes(req.body.default_view)
+      ? req.body.default_view
+      : null;
+    const hasDay =
+      req.body.interest_due_day !== undefined &&
+      req.body.interest_due_day !== "";
+    const dueDay = hasDay
+      ? Math.min(28, Math.max(1, parseInt(req.body.interest_due_day, 10) || 1))
+      : null;
+
     const result = await pool.query(
       `UPDATE cooperatives
        SET name = $1, logo_url = $2, primary_color = $3, contact_phone = $4, contact_whatsapp = $5,
-           payment_note = $6, repayment_rounding = $7
-       WHERE id = $8 RETURNING ${FIELDS}`,
-      [name, logo || null, colour, phone, whatsapp, note, rounding, coopId],
+           payment_note = $6, repayment_rounding = $7,
+           default_view = COALESCE($8, default_view), interest_due_day = COALESCE($9, interest_due_day)
+       WHERE id = $10 RETURNING ${FIELDS}`,
+      [
+        name,
+        logo || null,
+        colour,
+        phone,
+        whatsapp,
+        note,
+        rounding,
+        defaultView,
+        dueDay,
+        coopId,
+      ],
     );
 
     // Switching to a web address (or clearing the logo) removes the uploaded picture
