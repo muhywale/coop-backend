@@ -246,6 +246,18 @@ export const importBankLoans = async (req, res) => {
     );
     const interestAccountId = interestIncome.rows[0]?.id;
 
+    // The loan form amount set for this loan type, owed as an expected payment, like the Issue Loan form does
+    const feeSetting = await client.query(
+      `SELECT f.amount
+       FROM loan_form_fees f
+       JOIN cooperative_rules r ON r.cooperative_id = f.cooperative_id AND r.form_fee_product_id IS NOT NULL
+       WHERE f.loan_product_id = $1 AND f.cooperative_id = $2`,
+      [productId, coopId],
+    );
+    const formFee = feeSetting.rows.length
+      ? parseFloat(feeSetting.rows[0].amount) || 0
+      : 0;
+
     let inserted = 0;
     const skipped = [];
     const warnings = [];
@@ -299,8 +311,8 @@ export const importBankLoans = async (req, res) => {
             : 0;
 
         const loanResult = await client.query(
-          `INSERT INTO loans (member_id, principal, interest_rate, interest_amount, date_issued, status, product_id, cooperative_id, duration_value, duration_unit)
-           VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9) RETURNING id`,
+          `INSERT INTO loans (member_id, principal, interest_rate, interest_amount, date_issued, status, product_id, cooperative_id, duration_value, duration_unit, form_fee_due)
+           VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10) RETURNING id`,
           [
             member.id,
             amount,
@@ -311,6 +323,7 @@ export const importBankLoans = async (req, res) => {
             coopId,
             durationValue || null,
             durationUnit || "months",
+            formFee,
           ],
         );
         const loanId = loanResult.rows[0].id;
