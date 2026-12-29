@@ -286,11 +286,12 @@ const buildCore = async (coopId, periodType, anchorDate) => {
     item.expected += amount;
     row.items[key] = item;
   };
-
-  // Interest is a monthly charge. A monthly view shows it for that month. A weekly view shows it in the week
-  // that holds the cooperative's interest day (for example the 23rd) of each month.
+  // Interest. A monthly view shows a month's interest for that month. A weekly view shows it in the week that holds the
+  // cooperative's interest day. A cooperative on a 4-week cycle charges each loan every 4 weeks from its own booking date.
   const dueSetting = await pool.query(
-    "SELECT COALESCE(interest_due_day, 1) AS day, COALESCE(interest_first_period, 'next') AS first_period FROM cooperatives WHERE id = $1",
+    `SELECT COALESCE(interest_due_day, 1) AS day, COALESCE(interest_first_period, 'next') AS first_period,
+            COALESCE(interest_cycle, 'month') AS cycle
+     FROM cooperatives WHERE id = $1`,
     [coopId],
   );
   const dueDay = Math.min(
@@ -298,6 +299,7 @@ const buildCore = async (coopId, periodType, anchorDate) => {
     Math.max(1, parseInt(dueSetting.rows[0]?.day, 10) || 1),
   );
   const interestFromBooking = dueSetting.rows[0]?.first_period === "booking";
+  const fourWeekly = dueSetting.rows[0]?.cycle === "four_weeks";
 
   let monthStart = null;
   if (periodType === "month") {
@@ -318,28 +320,30 @@ const buildCore = async (coopId, periodType, anchorDate) => {
     const [my, mm] = monthStart.split("-").map(Number);
     const monthEnd = toLocalDateString(new Date(my, mm, 0));
 
-    // (a) Reducing balance: the rate is a MONTHLY rate on the principal still owed at the start of the month
-    const reducing = await pool.query(
-      `SELECT l.member_id, l.principal,
-              COALESCE(l.interest_rate, p.interest_rate) AS rate,
-              p.name AS product_name, p.interest_product_id, ip.name AS interest_product_name,
-              COALESCE((SELECT SUM(r.amount) FROM loan_repayments r
-                        WHERE r.loan_id = l.id AND r.cooperative_id = l.cooperative_id
-                          AND r.repayment_date < $2::date), 0) AS repaid_before
-       FROM loans l
-       JOIN products p ON p.id = l.product_id
-       LEFT JOIN products ip ON ip.id = p.interest_product_id
-       WHERE l.cooperative_id = $1 AND p.interest_type = 'reducing_balance'
-         AND COALESCE(l.interest_amount, 0) = 0
-                AND (($4::boolean AND l.date_issued <= $3::date) OR (NOT $4::boolean AND l.date_issued < $2::date))`,
-      [coopId, monthStart, monthEnd, interestFromBooking],
-    );
-    for (const loan of reducing.rows) {
-      const outstanding =
-        parseFloat(loan.principal) - parseFloat(loan.repaid_before);
-      const rate = parseFloat(loan.rate || 0);
-      if (outstanding <= 0.005 || rate <= 0) continue;
-      addInterestDue(loan, (outstanding * rate) / 100);
+    // (a) Reducing balance on a monthly cycle: a MONTHLY rate on the principal still owed at the start of the month
+    if (!fourWeekly) {
+      const reducing = await pool.query(
+        `SELECT l.member_id, l.principal,
+                COALESCE(l.interest_rate, p.interest_rate) AS rate,
+                p.name AS product_name, p.interest_product_id, ip.name AS interest_product_name,
+                COALESCE((SELECT SUM(r.amount) FROM loan_repayments r
+                          WHERE r.loan_id = l.id AND r.cooperative_id = l.cooperative_id
+                            AND r.repayment_date < $2::date), 0) AS repaid_before
+         FROM loans l
+         JOIN products p ON p.id = l.product_id
+         LEFT JOIN products ip ON ip.id = p.interest_product_id
+         WHERE l.cooperative_id = $1 AND p.interest_type = 'reducing_balance'
+           AND COALESCE(l.interest_amount, 0) = 0
+           AND (($4::boolean AND l.date_issued <= $3::date) OR (NOT $4::boolean AND l.date_issued < $2::date))`,
+        [coopId, monthStart, monthEnd, interestFromBooking],
+      );
+      for (const loan of reducing.rows) {
+        const outstanding =
+          parseFloat(loan.principal) - parseFloat(loan.repaid_before);
+        const rate = parseFloat(loan.rate || 0);
+        if (outstanding <= 0.005 || rate <= 0) continue;
+        addInterestDue(loan, (outstanding * rate) / 100);
+      }
     }
 
     // (b) Scheduled charges: one-off charges that fall in a particular month after the first payment
@@ -373,6 +377,73 @@ const buildCore = async (coopId, periodType, anchorDate) => {
         const base =
           rule.basis === "balance" ? outstanding : parseFloat(loan.principal);
         addInterestDue(loan, (base * parseFloat(rule.rate)) / 100);
+      }
+    }
+  }
+
+  // (c) Reducing balance on a 4-week cycle: due 4 weeks after booking, then every 4 weeks
+  if (fourWeekly) {
+    // The Mondays of the weeks this view covers (one for a weekly view, several for a month)
+    const weekStarts = [];
+    const cursor = new Date(`${periodStart}T00:00:00`);
+    while (cursor.getDay() !== 1) cursor.setDate(cursor.getDate() + 1);
+    while (toLocalDateString(cursor) <= periodEnd) {
+      weekStarts.push(toLocalDateString(cursor));
+      cursor.setDate(cursor.getDate() + 7);
+    }
+
+    if (weekStarts.length > 0) {
+      const [fwLoans, fwRepayments] = await Promise.all([
+        pool.query(
+          `SELECT l.id, l.member_id, l.principal, to_char(l.date_issued, 'YYYY-MM-DD') AS issued_str,
+                  COALESCE(l.interest_rate, p.interest_rate) AS rate,
+                  p.name AS product_name, p.interest_product_id, ip.name AS interest_product_name
+           FROM loans l
+           JOIN products p ON p.id = l.product_id
+           LEFT JOIN products ip ON ip.id = p.interest_product_id
+           WHERE l.cooperative_id = $1 AND p.interest_type = 'reducing_balance'
+             AND COALESCE(l.interest_amount, 0) = 0
+             AND l.date_issued <= $2::date`,
+          [coopId, periodEnd],
+        ),
+        pool.query(
+          `SELECT r.loan_id, r.amount, to_char(r.repayment_date, 'YYYY-MM-DD') AS paid_on
+           FROM loan_repayments r
+           WHERE r.cooperative_id = $1 AND r.repayment_date < $2::date`,
+          [coopId, periodEnd],
+        ),
+      ]);
+
+      const repaymentsByLoan = new Map();
+      fwRepayments.rows.forEach((r) => {
+        if (!repaymentsByLoan.has(r.loan_id))
+          repaymentsByLoan.set(r.loan_id, []);
+        repaymentsByLoan
+          .get(r.loan_id)
+          .push({ paid_on: r.paid_on, amount: parseFloat(r.amount) });
+      });
+
+      for (const loan of fwLoans.rows) {
+        const rate = parseFloat(loan.rate || 0);
+        if (rate <= 0) continue;
+        const issuedWeek = weekNumber(loan.issued_str);
+
+        for (const monday of weekStarts) {
+          const weeksIn = weekNumber(monday) - issuedWeek;
+          if (weeksIn < 4 || weeksIn % 4 !== 0) continue;
+
+          // First interest: on the amount borrowed. After that: on what is still owed at the start of the due week.
+          let base = parseFloat(loan.principal);
+          if (weeksIn > 4) {
+            const repaid = (repaymentsByLoan.get(loan.id) || []).reduce(
+              (s, r) => (r.paid_on < monday ? s + r.amount : s),
+              0,
+            );
+            base -= repaid;
+          }
+          if (base <= 0.005) continue;
+          addInterestDue(loan, (base * rate) / 100);
+        }
       }
     }
   }
