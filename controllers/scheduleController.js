@@ -287,24 +287,53 @@ const buildCore = async (coopId, periodType, anchorDate) => {
     row.items[key] = item;
   };
 
-  // (a) Reducing balance: the rate is a MONTHLY rate on the principal still owed,
-  //     so it is a monthly event and shows in the Monthly view only
-  const reducing = await pool.query(
-    `SELECT l.member_id, l.principal,
-            COALESCE(l.interest_rate, p.interest_rate) AS rate,
-            p.name AS product_name, p.interest_product_id, ip.name AS interest_product_name,
-            COALESCE((SELECT SUM(r.amount) FROM loan_repayments r
-                      WHERE r.loan_id = l.id AND r.cooperative_id = l.cooperative_id
-                        AND r.repayment_date < $2::date), 0) AS repaid_before
-     FROM loans l
-     JOIN products p ON p.id = l.product_id
-     LEFT JOIN products ip ON ip.id = p.interest_product_id
-        WHERE l.cooperative_id = $1 AND p.interest_type = 'reducing_balance'
-       AND COALESCE(l.interest_amount, 0) = 0
-       AND l.date_issued < $2::date`,
-    [coopId, periodStart],
+  // Interest is a monthly charge. A monthly view shows it for that month. A weekly view shows it in the week
+  // that holds the cooperative's interest day (for example the 23rd) of each month.
+  const dueSetting = await pool.query(
+    "SELECT COALESCE(interest_due_day, 1) AS day, COALESCE(interest_first_period, 'next') AS first_period FROM cooperatives WHERE id = $1",
+    [coopId],
   );
+  const dueDay = Math.min(
+    28,
+    Math.max(1, parseInt(dueSetting.rows[0]?.day, 10) || 1),
+  );
+  const interestFromBooking = dueSetting.rows[0]?.first_period === "booking";
+
+  let monthStart = null;
   if (periodType === "month") {
+    monthStart = periodStart;
+  } else {
+    const [py, pm] = periodStart.slice(0, 7).split("-").map(Number);
+    const candidates = [[py, pm], pm === 12 ? [py + 1, 1] : [py, pm + 1]]; // a week can touch two months
+    for (const [y, m] of candidates) {
+      const day = `${y}-${String(m).padStart(2, "0")}-${String(dueDay).padStart(2, "0")}`;
+      if (day >= periodStart && day <= periodEnd) {
+        monthStart = `${y}-${String(m).padStart(2, "0")}-01`;
+        break;
+      }
+    }
+  }
+
+  if (monthStart) {
+    const [my, mm] = monthStart.split("-").map(Number);
+    const monthEnd = toLocalDateString(new Date(my, mm, 0));
+
+    // (a) Reducing balance: the rate is a MONTHLY rate on the principal still owed at the start of the month
+    const reducing = await pool.query(
+      `SELECT l.member_id, l.principal,
+              COALESCE(l.interest_rate, p.interest_rate) AS rate,
+              p.name AS product_name, p.interest_product_id, ip.name AS interest_product_name,
+              COALESCE((SELECT SUM(r.amount) FROM loan_repayments r
+                        WHERE r.loan_id = l.id AND r.cooperative_id = l.cooperative_id
+                          AND r.repayment_date < $2::date), 0) AS repaid_before
+       FROM loans l
+       JOIN products p ON p.id = l.product_id
+       LEFT JOIN products ip ON ip.id = p.interest_product_id
+       WHERE l.cooperative_id = $1 AND p.interest_type = 'reducing_balance'
+         AND COALESCE(l.interest_amount, 0) = 0
+                AND (($4::boolean AND l.date_issued <= $3::date) OR (NOT $4::boolean AND l.date_issued < $2::date))`,
+      [coopId, monthStart, monthEnd, interestFromBooking],
+    );
     for (const loan of reducing.rows) {
       const outstanding =
         parseFloat(loan.principal) - parseFloat(loan.repaid_before);
@@ -312,32 +341,26 @@ const buildCore = async (coopId, periodType, anchorDate) => {
       if (outstanding <= 0.005 || rate <= 0) continue;
       addInterestDue(loan, (outstanding * rate) / 100);
     }
-  } else if (reducing.rows.length > 0) {
-    warnings.push(
-      "Reducing-balance interest is charged monthly, so it appears in the Monthly view.",
-    );
-  }
 
-  // (b) Scheduled charges: one-off charges that fall in a particular month after the first payment
-  const scheduled = await pool.query(
-    `SELECT l.member_id, l.principal, to_char(l.date_issued, 'YYYY-MM-DD') AS issued_str,
-            p.name AS product_name, p.interest_rules,
-            COALESCE(p.first_payment_offset, 1) AS first_offset,
-            p.interest_product_id, ip.name AS interest_product_name,
-            COALESCE((SELECT SUM(r.amount) FROM loan_repayments r
-                      WHERE r.loan_id = l.id AND r.cooperative_id = l.cooperative_id
-                        AND r.repayment_date < $2::date), 0) AS repaid_before
-     FROM loans l
-     JOIN products p ON p.id = l.product_id
-     LEFT JOIN products ip ON ip.id = p.interest_product_id
-     WHERE l.cooperative_id = $1 AND p.interest_type = 'scheduled'
-            AND jsonb_array_length(COALESCE(p.interest_rules, '[]'::jsonb)) > 0
-       AND COALESCE(l.interest_amount, 0) = 0
-       AND l.date_issued <= $3::date`,
-    [coopId, periodStart, periodEnd],
-  );
-  if (periodType === "month") {
-    const periodIdx = monthIndex(periodStart);
+    // (b) Scheduled charges: one-off charges that fall in a particular month after the first payment
+    const scheduled = await pool.query(
+      `SELECT l.member_id, l.principal, to_char(l.date_issued, 'YYYY-MM-DD') AS issued_str,
+              p.name AS product_name, p.interest_rules,
+              COALESCE(p.first_payment_offset, 1) AS first_offset,
+              p.interest_product_id, ip.name AS interest_product_name,
+              COALESCE((SELECT SUM(r.amount) FROM loan_repayments r
+                        WHERE r.loan_id = l.id AND r.cooperative_id = l.cooperative_id
+                          AND r.repayment_date < $2::date), 0) AS repaid_before
+       FROM loans l
+       JOIN products p ON p.id = l.product_id
+       LEFT JOIN products ip ON ip.id = p.interest_product_id
+       WHERE l.cooperative_id = $1 AND p.interest_type = 'scheduled'
+         AND jsonb_array_length(COALESCE(p.interest_rules, '[]'::jsonb)) > 0
+         AND COALESCE(l.interest_amount, 0) = 0
+         AND l.date_issued <= $3::date`,
+      [coopId, monthStart, monthEnd],
+    );
+    const periodIdx = monthIndex(monthStart);
     for (const loan of scheduled.rows) {
       const outstanding =
         parseFloat(loan.principal) - parseFloat(loan.repaid_before);
@@ -352,10 +375,6 @@ const buildCore = async (coopId, periodType, anchorDate) => {
         addInterestDue(loan, (base * parseFloat(rule.rate)) / 100);
       }
     }
-  } else if (scheduled.rows.length > 0) {
-    warnings.push(
-      "Scheduled interest charges fall in a particular month, so they appear in the Monthly view.",
-    );
   }
 
   if (interestColumns.size > 0) {
